@@ -1,0 +1,151 @@
+# bot.py — текстовая игра + веб-сервер для Render
+import asyncio
+import os
+from aiohttp import web
+from aiogram import Bot, Dispatcher, F
+from aiogram.filters import CommandStart
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+
+# ============ НАСТРОЙКИ ============
+
+TOKEN = os.getenv("BOT_TOKEN")
+if not TOKEN:
+    raise SystemExit("BOT_TOKEN не задан в переменных окружения")
+
+# ============ СЮЖЕТ ============
+
+STORY = {
+    "start": {
+        "text": "Ты просыпаешься в тёмной комнате. Голова гудит, вокруг тишина.\n"
+                "В углу мерцает свеча, на стене — дверь.",
+        "choices": [
+            {"text": "🔍 Осмотреть комнату", "next": "look"},
+            {"text": "🚪 Открыть дверь", "next": "door"},
+        ],
+    },
+    "look": {
+        "text": "На столе лежит записка: «Ключ под ковром. Не доверяй стражу».",
+        "choices": [
+            {"text": "🧹 Поднять ковёр", "next": "key"},
+            {"text": "🚪 Открыть дверь", "next": "door"},
+        ],
+    },
+    "key": {
+        "text": "Ты находишь ржавый ключ. Он тёплый на ощупь.",
+        "choices": [
+            {"text": "🚪 Открыть дверь ключом", "next": "door_open"},
+            {"text": "🔍 Осмотреть ещё раз", "next": "look"},
+        ],
+    },
+    "door": {
+        "text": "Дверь заперта. В замочной скважине — свет. Нужен ключ.",
+        "choices": [
+            {"text": "🔍 Осмотреть комнату", "next": "look"},
+            {"text": "🚪 Постучать", "next": "knock"},
+        ],
+    },
+    "knock": {
+        "text": "За дверью шаги. Голос: «Кто там?»",
+        "choices": [
+            {"text": "🗣️ «Странник»", "next": "guard_friendly"},
+            {"text": "🤐 Промолчать", "next": "guard_angry"},
+        ],
+    },
+    "guard_friendly": {
+        "text": "Страж открывает дверь: «Проходи, путник. Но помни: ключ — не твой».",
+        "choices": [
+            {"text": "🚶 Выйти", "next": "end_good"},
+        ],
+    },
+    "guard_angry": {
+        "text": "Страж стучит в дверь: «Убирайся!» Дверь открывается сама.",
+        "choices": [
+            {"text": "🚶 Выйти", "next": "end_neutral"},
+        ],
+    },
+    "door_open": {
+        "text": "Ключ поворачивается. Дверь открыта. Ты выходишь на свободу!",
+        "choices": [],
+    },
+    "end_good": {
+        "text": "Ты выходишь из комнаты. Начинается новый день. 🎬 Конец.",
+        "choices": [],
+    },
+    "end_neutral": {
+        "text": "Ты выходишь. Что ждёт дальше — неизвестно. 🎬 Конец.",
+        "choices": [],
+    },
+}
+
+# ============ БОТ ============
+
+bot = Bot(token=TOKEN)
+dp = Dispatcher()
+
+user_state: dict[int, str] = {}
+
+
+def kb_for(scene_id: str):
+    scene = STORY[scene_id]
+    buttons = [
+        [InlineKeyboardButton(text=c["text"], callback_data=f"go:{c['next']}")]
+        for c in scene["choices"]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
+
+
+@dp.message(CommandStart())
+async def cmd_start(message: Message):
+    user_state[message.from_user.id] = "start"
+    scene = STORY["start"]
+    await message.answer(
+        "🎮 <b>Текстовая игра</b>\n\n" + scene["text"],
+        parse_mode="HTML",
+        reply_markup=kb_for("start"),
+    )
+
+
+@dp.callback_query(F.data.startswith("go:"))
+async def on_choice(cb: CallbackQuery):
+    next_id = cb.data.split(":", 1)[1]
+    if next_id not in STORY:
+        return await cb.answer("Сцена не найдена")
+    user_state[cb.from_user.id] = next_id
+    scene = STORY[next_id]
+    kb = kb_for(next_id)
+    if kb:
+        await cb.message.edit_text(scene["text"], reply_markup=kb)
+    else:
+        await cb.message.edit_text(
+            scene["text"] + "\n\n🎬 <b>Конец.</b>\n/start — начать заново",
+            parse_mode="HTML",
+        )
+    await cb.answer()
+
+
+# ============ ВЕБ-СЕРВЕР ДЛЯ RENDER ============
+
+async def start_web_server():
+    async def health(request):
+        return web.Response(text="Bot is running")
+
+    app = web.Application()
+    app.router.add_get("/", health)
+    app.router.add_get("/health", health)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.getenv("PORT", 8080))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    print(f"Web server started on port {port}")
+
+
+async def main():
+    await start_web_server()
+    print("Бот запущен")
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
